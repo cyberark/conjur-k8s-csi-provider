@@ -27,6 +27,7 @@ function cleanup {
 
   # Remove Conjur
   helm uninstall -n $CONJUR_NAMESPACE conjur
+  $cli adm policy remove-scc-from-user anyuid system:serviceaccount:$CONJUR_NAMESPACE:conjur-oss
   $cli delete ns $CONJUR_NAMESPACE
 
   $cli delete secret dockerpullsecret
@@ -48,6 +49,32 @@ check_dependencies() {
   fi
 }
 
+# Resolves the newest published version tag for a Red Hat certified image
+# (registry.connect.redhat.com), which has no floating "latest" tag. Queries the
+# public catalog metadata API; falls back to a pinned tag if it's unreachable.
+# Usage: tag="$(get_latest_redhat_tag <org/repo> <fallback_tag>)"
+get_latest_redhat_tag() {
+  local repo="$1" fallback="$2"
+  local url="https://catalog.redhat.com/api/containers/v1/repositories/registry/registry.connect.redhat.com/repository/${repo}/images?page_size=20&sort_by=creation_date%5Bdesc%5D"
+  # Anchored so floating/variant tags (latest, ubi9-*, malformed) are excluded.
+  local version_re='^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9]+)?$'
+  local tag
+  # `|| true` so a failed curl/empty grep falls through to the fallback under
+  # `set -euo pipefail` instead of aborting.
+  tag="$(curl -fsSL --max-time 30 --retry 3 --retry-delay 2 "$url" 2>/dev/null \
+    | jq -r '.data[]?.repositories[]?.tags[]?.name' 2>/dev/null \
+    | grep -E "$version_re" \
+    | sort -V \
+    | tail -n1)" || true
+  if [ -z "$tag" ]; then
+    echo "WARNING: could not resolve latest tag for '$repo' from the Red Hat catalog; falling back to '$fallback'" >&2
+    tag="$fallback"
+  else
+    echo "Resolved latest '$repo' tag from Red Hat catalog: $tag" >&2
+  fi
+  echo "$tag"
+}
+
 setup_helm_repos() {
   helm repo add cyberark --insecure-skip-tls-verify https://cyberark.github.io/helm-charts
   helm repo add secrets-store-csi-driver --insecure-skip-tls-verify https://kubernetes-sigs.github.io/secrets-store-csi-driver/charts
@@ -55,8 +82,11 @@ setup_helm_repos() {
 }
 
 deploy_secrets_store_csi_driver() {
+  # Chart 1.6.0 requires k8s >=1.30, which breaks the oldest OpenShift target
+  # (4.16 = k8s 1.29). "<1.6.0" picks the newest still-compatible chart.
   helm install csi-secrets-store \
     secrets-store-csi-driver/secrets-store-csi-driver \
+    --version "${CSI_DRIVER_CHART_VERSION:-<1.6.0}" \
     --namespace $CSI_NAMESPACE \
     --create-namespace \
     --insecure-skip-tls-verify \
@@ -78,7 +108,7 @@ deploy_conjur() {
     --insecure-skip-tls-verify \
     --namespace "$CONJUR_NAMESPACE" \
     --create-namespace \
-    --wait --timeout "3m" \
+    --wait --timeout "${CONJUR_HELM_TIMEOUT:-3m}" \
     --set "dataKey=$CONJUR_DATA_KEY" \
     --set "fullnameOverride=conjur-oss" \
     --set "authenticators=authn\,authn-jwt/kube" \
