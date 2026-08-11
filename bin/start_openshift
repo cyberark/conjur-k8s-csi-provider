@@ -27,14 +27,45 @@ deploy_secrets_store_csi_driver
 oc label csidriver/secrets-store.csi.k8s.io security.openshift.io/csi-ephemeral-volume-profile=restricted
 
 # OpenShift specific Conjur deployment
+# The Red Hat registry has no floating "latest" tag, so resolve the newest
+# published version at runtime (fallbacks used only if the catalog API is down).
+CONJUR_IMAGE_TAG="${CONJUR_IMAGE_TAG:-$(get_latest_redhat_tag cyberark/conjur 1.24.0)}"
+CONJUR_NGINX_IMAGE_TAG="${CONJUR_NGINX_IMAGE_TAG:-$(get_latest_redhat_tag cyberark/conjur-nginx 2.0.15-781)}"
+echo "Using Conjur image tag: ${CONJUR_IMAGE_TAG}"
+echo "Using Conjur nginx image tag: ${CONJUR_NGINX_IMAGE_TAG}"
+
+# Let the Conjur pod run as root: the chart mounts the SSL secrets 0400 (root-only)
+# with no securityContext, and the certified nginx image runs non-root, so it
+# otherwise can't read tls.key or write /var/cache/nginx. anyuid permits uid 0.
+oc create namespace "$CONJUR_NAMESPACE" --dry-run=client -o yaml | oc apply -f -
+oc adm policy add-scc-to-user anyuid "system:serviceaccount:$CONJUR_NAMESPACE:conjur-oss"
+
+# The chart has no securityContext value, so patch runAsUser=0 onto the Deployment
+# as soon as helm creates it (helm runs with --wait, so patch in the background).
+(
+  for _ in $(seq 1 120); do
+    if oc -n "$CONJUR_NAMESPACE" get deployment conjur-oss >/dev/null 2>&1; then
+      oc -n "$CONJUR_NAMESPACE" patch deployment conjur-oss --type=strategic \
+        -p '{"spec":{"template":{"spec":{"securityContext":{"runAsUser":0,"runAsGroup":0,"fsGroup":0}}}}}' || true
+      break
+    fi
+    sleep 1
+  done
+) &
+conjur_patch_pid=$!
+
+# Extra headroom for certified-image pulls + EBS-backed postgres startup.
+CONJUR_HELM_TIMEOUT="${CONJUR_HELM_TIMEOUT:-5m}" \
 deploy_conjur \
     --set "image.repository=registry.connect.redhat.com/cyberark/conjur" \
-    --set "image.tag=latest" \
+    --set "image.tag=${CONJUR_IMAGE_TAG}" \
     --set "nginx.image.repository=registry.connect.redhat.com/cyberark/conjur-nginx" \
-    --set "nginx.image.tag=latest" \
+    --set "nginx.image.tag=${CONJUR_NGINX_IMAGE_TAG}" \
     --set "postgres.image.repository=registry.redhat.io/rhel8/postgresql-15" \
     --set "postgres.image.tag=latest" \
     --set "openshift.enabled=true"
+
+wait "$conjur_patch_pid" 2>/dev/null || true
 
 # Build/tag/push required images
 docker build -t "${DOCKER_REGISTRY_PATH}/${CSI_NAMESPACE}/conjur-k8s-csi-provider-redhat:latest" \
