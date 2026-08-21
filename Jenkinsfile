@@ -31,7 +31,7 @@ if (params.MODE == "PROMOTE") {
     def scans = [:]
 
     scans["Scan main Docker image"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-k8s-csi-provider:${sourceVersion}",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
@@ -39,7 +39,7 @@ if (params.MODE == "PROMOTE") {
     }
 
     scans["Scan RedHat Docker image"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
             image: "registry.tld/conjur-k8s-csi-provider-redhat:${sourceVersion}",
             buildMode: params.MODE,
             branch: env.BRANCH_NAME,
@@ -75,7 +75,7 @@ if (params.MODE == "PROMOTE") {
 }
 
 pipeline {
-  agent { label 'conjur-enterprise-common-agent' }
+  agent { label 'conjur-enterprise-AmznDocker' }
 
   options {
     timestamps()
@@ -127,13 +127,10 @@ pipeline {
       }
     }
 
-    stage('Get InfraPool ExecutorV2 Agent(s)') {
-      steps{
+    stage('Mark Workspace as Safe Git Directory') {
+      steps {
         script {
-          // Request ExecutorV2 agents for 1 hour(s)
-          INFRAPOOL_EXECUTORV2_AGENTS = getInfraPoolAgent(type: "ExecutorV2", quantity: 1, duration: 1)
-          INFRAPOOL_EXECUTORV2_AGENT_0 = INFRAPOOL_EXECUTORV2_AGENTS[0]
-          infrapool = infraPoolConnect(INFRAPOOL_EXECUTORV2_AGENT_0, {})
+          sh "git config --global --add safe.directory $WORKSPACE"
         }
       }
     }
@@ -142,7 +139,7 @@ pipeline {
     stage('Validate Changelog and set version') {
       steps {
         script {
-          updateVersion(infrapool, "CHANGELOG.md", "${BUILD_NUMBER}")
+          updateVersion("CHANGELOG.md", "${BUILD_NUMBER}")
         }
       }
     }
@@ -151,10 +148,6 @@ pipeline {
       steps {
         script {
           updatePrivateGoDependencies("${WORKSPACE}/go.mod")
-          // Copy the vendor directory onto infrapool
-          infrapool.agentPut from: "vendor", to: "${WORKSPACE}"
-          infrapool.agentPut from: "go.*", to: "${WORKSPACE}"
-          infrapool.agentPut from: "/root/go", to: "/var/lib/jenkins/"
         }
       }
     }
@@ -162,7 +155,7 @@ pipeline {
     stage('Build Docker image') {
       steps {
         script {
-          infrapool.agentSh 'bin/build'
+          sh 'bin/build'
         }
       }
     }
@@ -171,7 +164,7 @@ pipeline {
     stage('Push images to internal registry') {
       steps {
         script {
-          infrapool.agentSh './bin/publish --internal'
+          sh './bin/publish --internal'
         }
       }
     }
@@ -181,8 +174,8 @@ pipeline {
         stage("Scan main Docker Image") {
           steps {
             script {
-              VERSION = infrapool.agentSh(returnStdout: true, script: 'cat VERSION')
-              runSecurityScans(infrapool,
+              VERSION = sh(returnStdout: true, script: 'cat VERSION').trim()
+              runSecurityScans(
                 image: "registry.tld/conjur-k8s-csi-provider:${VERSION}",
                 buildMode: params.MODE,
                 branch: env.BRANCH_NAME,
@@ -193,8 +186,8 @@ pipeline {
         stage("Scan RedHat Docker image") {
           steps {
             script {
-              VERSION = infrapool.agentSh(returnStdout: true, script: 'cat VERSION')
-              runSecurityScans(infrapool,
+              VERSION = sh(returnStdout: true, script: 'cat VERSION').trim()
+              runSecurityScans(
                 image: "registry.tld/conjur-k8s-csi-provider-redhat:${VERSION}",
                 buildMode: params.MODE,
                 branch: env.BRANCH_NAME,
@@ -208,10 +201,10 @@ pipeline {
     stage('Helm tests'){
       parallel {
         stage('Helm unittest') {
-          steps { script { infrapool.agentSh 'bin/test_helm_unit' } }
+          steps { script { sh 'bin/test_helm_unit' } }
         }
         stage('Helm lint') {
-          steps { script { infrapool.agentSh 'bin/test_helm_schema' } }
+          steps { script { sh 'bin/test_helm_schema' } }
         }
       }
     }
@@ -223,8 +216,8 @@ pipeline {
     stage('Unit tests'){
       steps {
         script {
-          infrapool.agentSh 'bin/test_unit'
-          infrapool.agentStash name: 'xml-out', includes: 'output/*.xml'
+          sh 'bin/test_unit'
+          stash name: 'xml-out', includes: 'output/*.xml'
         }
       }
       post {
@@ -253,7 +246,7 @@ pipeline {
     stage ("E2E Test") {
       steps {
         script {
-          infrapool.agentSh 'bin/test_e2e'
+          sh 'bin/test_e2e'
         }
       }
     }
@@ -263,7 +256,7 @@ pipeline {
         expression { params.NIGHTLY }
       }
       steps {
-        script { infrapool.agentSh 'bin/test_e2e openshift current' }
+        script { sh 'bin/test_e2e openshift current' }
       }
     }
 
@@ -272,7 +265,7 @@ pipeline {
         expression { params.NIGHTLY }
       }
       steps {
-        script { infrapool.agentSh 'bin/test_e2e openshift oldest' }
+        script { sh 'bin/test_e2e openshift oldest' }
       }
     }
 
@@ -281,7 +274,7 @@ pipeline {
         expression { params.TEST_OCP_NEXT }
       }
       steps {
-        script { infrapool.agentSh 'bin/test_e2e openshift next' }
+        script { sh 'bin/test_e2e openshift next' }
       }
     }
 
@@ -293,7 +286,7 @@ pipeline {
       }
       steps {
         script {
-          infrapool.agentSh 'bin/package_helm'
+          sh 'bin/package_helm'
         }
       }
     }
@@ -306,17 +299,17 @@ pipeline {
       }
       steps {
         script {
-          release(infrapool) { billOfMaterialsDirectory, assetDirectory, toolsDirectory ->
+          release { billOfMaterialsDirectory, assetDirectory, toolsDirectory ->
             // Publish release artifacts to all the appropriate locations
 
             // Copy any artifacts to assetDirectory to attach them to the Github release
-            infrapool.agentSh "cp -r helm-artifacts/*.tgz ${assetDirectory}"
+            sh "cp -r helm-artifacts/*.tgz ${assetDirectory}"
 
             // Create Go application SBOM using the go.mod version for the golang container image
-            infrapool.agentSh """export PATH="${toolsDirectory}/bin:${PATH}" && go-bom --tools "${toolsDirectory}" --go-mod ./go.mod --image "golang" --main "cmd/conjur-k8s-csi-provider/" --output "${billOfMaterialsDirectory}/go-app-bom.json" """
+            sh """export PATH="${toolsDirectory}/bin:${PATH}" && go-bom --tools "${toolsDirectory}" --go-mod ./go.mod --image "golang" --main "cmd/conjur-k8s-csi-provider/" --output "${billOfMaterialsDirectory}/go-app-bom.json" """
             // Create Go module SBOM
-            infrapool.agentSh """export PATH="${toolsDirectory}/bin:${PATH}" && go-bom --tools "${toolsDirectory}" --go-mod ./go.mod --image "golang" --output "${billOfMaterialsDirectory}/go-mod-bom.json" """
-            infrapool.agentSh 'bin/publish --edge'
+            sh """export PATH="${toolsDirectory}/bin:${PATH}" && go-bom --tools "${toolsDirectory}" --go-mod ./go.mod --image "golang" --output "${billOfMaterialsDirectory}/go-mod-bom.json" """
+            sh 'bin/publish --edge'
           }
         }
       }
@@ -324,7 +317,7 @@ pipeline {
   }
   post {
     always {
-      releaseInfraPoolAgent()
+      releasePoolResources()
     }
   }
 }
