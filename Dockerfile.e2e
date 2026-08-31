@@ -5,7 +5,16 @@ WORKDIR /src
 
 RUN apk add --no-cache bash ca-certificates curl git jq gettext kind kubectl helm yq-go docker-cli libc6-compat
 
-# Install Openshift CLI
+# openssl-fips provides fips.so at /usr/lib/ossl-modules/fips.so (Alpine 3.23+).
+# We regenerate fipsmodule.cnf here so the HMAC matches the fips.so binary in this
+# specific image — Alpine's pre-built fipsmodule.cnf may not match on all hosts.
+RUN apk add --no-cache openssl openssl-fips && \
+    openssl fipsinstall \
+      -out /etc/ssl/fipsmodule.cnf \
+      -module /usr/lib/ossl-modules/fips.so
+
+# Install Openshift CLI (curl runs before OPENSSL_CONF is set, so it uses the
+# default openssl.cnf and is not affected by FIPS mode restrictions)
 ARG TARGETARCH
 RUN OC_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "aarch64" || echo "x86_64") && \
     curl -fsSL "https://mirror.openshift.com/pub/openshift-v4/${OC_ARCH}/clients/ocp/stable/openshift-client-linux.tar.gz" \
@@ -15,5 +24,8 @@ RUN OC_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "aarch64" || echo "x86_64") &&
     rm oc.tar.gz
 
 RUN git config --global --add safe.directory /src
-
 ENV CONTAINERIZED=true
+
+# Point OpenSSL at the FIPS-enabled config so that the oc CLI's golang-fips
+# runtime can load fips.so and pass its HMAC self-test at container startup.
+ENV OPENSSL_CONF=/etc/ssl/openssl.cnf.fips
