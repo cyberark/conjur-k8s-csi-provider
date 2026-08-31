@@ -7,6 +7,7 @@ set -exo pipefail
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   --env GOPATH=/tmp/go \
+  --env GOCACHE=/tmp/go/cache \
   -v $(pwd):/conjur-k8s-csi-provider \
   -w /conjur-k8s-csi-provider \
   golang:1.26 bash -c 'set -o pipefail;
