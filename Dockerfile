@@ -1,7 +1,7 @@
 ###############
 # BUILD STAGE #
 ###############
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # this value changes in ./bin/build
 ARG TAG_SUFFIX="dev"
